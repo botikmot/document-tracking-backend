@@ -4857,6 +4857,14 @@ export class DocumentsService {
             id: true,
             officeCode: true,
             officeName: true,
+            organizationUnit: {
+              select: {
+                id: true,
+                code: true,
+                name: true,
+                type: true,
+              },
+            },
           },
         },
 
@@ -4929,6 +4937,15 @@ export class DocumentsService {
                 id: true,
                 officeCode: true,
                 officeName: true,
+
+                organizationUnit: {
+                  select: {
+                    id: true,
+                    code: true,
+                    name: true,
+                    type: true,
+                  },
+                },
               },
             },
           },
@@ -4976,12 +4993,21 @@ export class DocumentsService {
      * This is currently based on officeCode.
      * Adjust this once the actual office codes are confirmed.
      */
-    const getInstructionSection = (
+    const currentOrganizationUnit = document.currentOffice.organizationUnit;
+
+    const currentOrganizationType = currentOrganizationUnit.type;
+
+    const normalizeOfficeValue = (value: string) =>
+      value.trim().replace(/\s+/g, ' ').toUpperCase();
+
+    /**
+     * Preserve the existing Regional Office classification.
+     */
+    const getRegionalInstructionSection = (
       officeCode: string,
     ): 'RED' | 'ARD' | 'DIVISION' => {
       const code = officeCode.toUpperCase().trim();
 
-      // Regional Executive / Regional Director
       if (
         code === 'ORD' ||
         code === 'ORED' ||
@@ -4992,7 +5018,6 @@ export class DocumentsService {
         return 'RED';
       }
 
-      // Assistant Regional Director
       if (
         code.startsWith('ARD') ||
         code.startsWith('RO-ARD') ||
@@ -5001,8 +5026,84 @@ export class DocumentsService {
         return 'ARD';
       }
 
-      // Other offices are temporarily treated as Division/Section
       return 'DIVISION';
+    };
+
+    type InstructionGroup = 'FIRST' | 'SECOND' | 'THIRD';
+
+    /**
+     * Determines which Routing Slip card receives an action.
+     *
+     * REGIONAL:
+     * FIRST  = RED
+     * SECOND = ARD
+     * THIRD  = Division / Office
+     *
+     * PENRO / CENRO:
+     * FIRST  = Head Office
+     * SECOND = MSD / TSD
+     * THIRD  = Admin / Records / Other Offices
+     */
+    const getInstructionGroup = (
+      office: (typeof document.actions)[number]['office'],
+    ): InstructionGroup => {
+      // Preserve existing Regional Office behavior.
+      if (currentOrganizationType === 'REGIONAL') {
+        const section = getRegionalInstructionSection(office.officeCode);
+
+        if (section === 'RED') return 'FIRST';
+        if (section === 'ARD') return 'SECOND';
+
+        return 'THIRD';
+      }
+
+      // Field-office actions must belong to the document's
+      // current PENRO or CENRO Organization Unit.
+      if (office.organizationUnit.id !== currentOrganizationUnit.id) {
+        return 'THIRD';
+      }
+
+      const officeCode = normalizeOfficeValue(office.officeCode);
+      const officeName = normalizeOfficeValue(office.officeName);
+
+      // MSD and TSD are separate Office records but share
+      // the same Routing Slip instruction card.
+      const isManagementOrTechnicalServices =
+        /-(MSD|TSD)$/.test(officeCode) ||
+        officeName === 'MANAGEMENT SERVICES DIVISION' ||
+        officeName === 'TECHNICAL SERVICES DIVISION';
+
+      if (isManagementOrTechnicalServices) {
+        return 'SECOND';
+      }
+
+      // Identify the main PENRO/CENRO office.
+      // Supports the actual naming conventions in the database.
+      const organizationCode = normalizeOfficeValue(
+        currentOrganizationUnit.code,
+      );
+
+      const organizationName = normalizeOfficeValue(
+        currentOrganizationUnit.name,
+      );
+
+      const headOfficeNameCandidates = new Set([
+        organizationName,
+        `PENRO ${organizationName}`,
+        `OFFICE OF THE ${organizationName}`,
+        `OFFICE OF THE CENRO ${organizationName}`,
+      ]);
+
+      const isHeadOffice =
+        officeCode === organizationCode ||
+        headOfficeNameCandidates.has(officeName);
+
+      if (isHeadOffice) {
+        return 'FIRST';
+      }
+
+      // Admin, Records and all other offices.
+      return 'THIRD';
     };
 
     /**
@@ -5231,23 +5332,25 @@ export class DocumentsService {
     // ===========================================================================
 
     const instructions = {
+      // First card:
+      // Regional = RED
+      // PENRO/CENRO = Head Office
       red: document.actions
-        .filter(
-          (action) => getInstructionSection(action.office.officeCode) === 'RED',
-        )
+        .filter((action) => getInstructionGroup(action.office) === 'FIRST')
         .map(mapAction),
 
+      // Second card:
+      // Regional = ARD
+      // PENRO/CENRO = MSD / TSD
       ard: document.actions
-        .filter(
-          (action) => getInstructionSection(action.office.officeCode) === 'ARD',
-        )
+        .filter((action) => getInstructionGroup(action.office) === 'SECOND')
         .map(mapAction),
 
+      // Third card:
+      // Regional = Division / Office
+      // PENRO/CENRO = Admin / Records / Other Offices
       division: document.actions
-        .filter(
-          (action) =>
-            getInstructionSection(action.office.officeCode) === 'DIVISION',
-        )
+        .filter((action) => getInstructionGroup(action.office) === 'THIRD')
         .map(mapAction),
     };
 
