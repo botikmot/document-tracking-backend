@@ -38,6 +38,11 @@ export class OfficesService {
                 organizationUnitId: dto.organizationUnitId,
               }
             : {}),
+          // Transactions page permission
+          ...(canUpdateOrganization &&
+            dto.isAllowedTransactionsPage !== undefined && {
+              isAllowedTransactionsPage: dto.isAllowedTransactionsPage,
+            }),
         },
       });
 
@@ -192,6 +197,7 @@ export class OfficesService {
           description: dto.description,
           organizationUnitId: dto.organizationUnitId,
           category: dto.category,
+          isAllowedTransactionsPage: dto.isAllowedTransactionsPage ?? false,
         },
       });
 

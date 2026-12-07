@@ -1,5 +1,11 @@
 import { OfficeCategory } from '@prisma/client';
-import { IsEnum, IsOptional, IsString, IsUUID } from 'class-validator';
+import {
+  IsBoolean,
+  IsEnum,
+  IsOptional,
+  IsString,
+  IsUUID,
+} from 'class-validator';
 
 export class CreateOfficeDto {
   @IsString()
@@ -21,4 +27,8 @@ export class CreateOfficeDto {
   @IsOptional()
   @IsUUID()
   officeHeadUserId?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  isAllowedTransactionsPage?: boolean;
 }

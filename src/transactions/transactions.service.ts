@@ -7,7 +7,6 @@ import {
 import {
   DocumentMonitoringCategory,
   DocumentSourceClass,
-  OrganizationType,
   Prisma,
 } from '@prisma/client';
 
@@ -65,14 +64,14 @@ const TERMINAL_DOCUMENT_STATUSES = new Set(['COMPLETED', 'END_TRANSACTION']);
 |
 */
 
-const DEFAULT_ALLOWED_OFFICE_CODES = new Set([
+/* const DEFAULT_ALLOWED_OFFICE_CODES = new Set([
   'ORD',
   'ORED',
   'RO-ARD-ADMIN',
   'RO-ARD-TECH',
   'RO-ARD',
   'PENRO-ADN',
-]);
+]); */
 
 /*
 |--------------------------------------------------------------------------
@@ -250,6 +249,122 @@ const transactionTimelineInclude = {
 @Injectable()
 export class TransactionsService {
   constructor(private readonly prisma: PrismaService) {}
+
+  private async getOrganizationHierarchyIds(
+    organizationUnitId: string,
+  ): Promise<string[]> {
+    const organizationIds: string[] = [];
+    const visited = new Set<string>();
+
+    let currentId: string | null = organizationUnitId;
+
+    while (currentId && !visited.has(currentId)) {
+      visited.add(currentId);
+
+      const organization = await this.prisma.organizationUnit.findUnique({
+        where: {
+          id: currentId,
+        },
+        select: {
+          id: true,
+          parentId: true,
+        },
+      });
+
+      if (!organization) {
+        break;
+      }
+
+      // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+      organizationIds.push(organization.id);
+      // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment
+      currentId = organization.parentId;
+    }
+
+    return organizationIds;
+  }
+
+  private async getTransactionOrganizationScope(user: AuthenticatedUser) {
+    if (!user.officeIds?.length) {
+      throw new ForbiddenException('No office assigned to this user.');
+    }
+
+    const userOffice = await this.prisma.office.findFirst({
+      where: {
+        id: {
+          in: user.officeIds,
+        },
+      },
+      select: {
+        id: true,
+        organizationUnit: {
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            type: true,
+            parentId: true,
+          },
+        },
+      },
+    });
+
+    if (!userOffice) {
+      throw new ForbiddenException(
+        'Unable to determine your organization unit.',
+      );
+    }
+
+    const organizationUnit = userOffice.organizationUnit;
+
+    const organizationUnitIds = await this.getOrganizationHierarchyIds(
+      organizationUnit.id,
+    );
+
+    const organizationOffices = await this.prisma.office.findMany({
+      where: {
+        organizationUnitId: organizationUnit.id,
+      },
+      select: {
+        id: true,
+      },
+    });
+
+    return {
+      organizationUnit,
+      organizationUnitIds: new Set(organizationUnitIds),
+      organizationOfficeIds: organizationOffices.map((office) => office.id),
+    };
+  }
+
+  private isRecordsTransactionInScope(
+    doc: TransactionDocument,
+    organizationUnitIds: ReadonlySet<string>,
+  ) {
+    // Check whether document creator belongs to a
+    // Records office within the permitted hierarchy.
+    const createdByRecords = doc.createdBy.offices.some(
+      (membership) =>
+        membership.office.category === 'RECORDS' &&
+        organizationUnitIds.has(membership.office.organizationUnit.id),
+    );
+
+    if (createdByRecords) {
+      return true;
+    }
+
+    // Fallback: first route originated from a Records office.
+    const firstRoute = doc.routes[0];
+
+    if (!firstRoute) {
+      return false;
+    }
+
+    return (
+      firstRoute.fromOffice.category === 'RECORDS' &&
+      organizationUnitIds.has(firstRoute.fromOffice.organizationUnit.id)
+    );
+  }
 
   /*
 |--------------------------------------------------------------------------
@@ -605,23 +720,9 @@ export class TransactionsService {
 
     await this.assertCanViewTransactions(user);
 
-    const userOffice = await this.prisma.office.findFirst({
-      where: {
-        id: {
-          in: user.officeIds,
-        },
-      },
-      select: {
-        organizationUnit: {
-          select: {
-            type: true,
-            name: true,
-          },
-        },
-      },
-    });
+    const scope = await this.getTransactionOrganizationScope(user);
 
-    const userOrganizationName = userOffice?.organizationUnit?.name;
+    const currentOrganizationUnitId = scope.organizationUnit.id;
 
     /*
     |--------------------------------------------------------------------------
@@ -639,10 +740,7 @@ export class TransactionsService {
 
     const denrOffices = await this.prisma.office.findMany({
       where: {
-        organizationUnit: {
-          //type: userOrganizationType, //OrganizationType.REGIONAL,
-          name: userOrganizationName,
-        },
+        organizationUnitId: currentOrganizationUnitId,
 
         ...(query.officeId
           ? {
@@ -653,11 +751,8 @@ export class TransactionsService {
 
       select: {
         id: true,
-
         officeCode: true,
-
         officeName: true,
-
         category: true,
 
         organizationUnit: {
@@ -792,9 +887,19 @@ export class TransactionsService {
     |
     */
 
-    const documents = candidateDocuments.filter((doc) =>
-      this.isRegionalRecordsTransaction(doc),
-    );
+    const documents = candidateDocuments.filter((doc) => {
+      const isValidRecordsTransaction = this.isRecordsTransactionInScope(
+        doc,
+        scope.organizationUnitIds,
+      );
+
+      const isHandledWithinCurrentOrganization =
+        scope.organizationOfficeIds.some((officeId) =>
+          this.wasHandledByOffice(doc, officeId),
+        );
+
+      return isValidRecordsTransaction && isHandledWithinCurrentOrganization;
+    });
 
     const now = Date.now();
 
@@ -1064,160 +1169,34 @@ export class TransactionsService {
   */
 
   private async assertCanViewTransactions(user: AuthenticatedUser) {
-    /*
-     * SUPER ADMIN always allowed.
-     */
-
+    // SUPER_ADMIN always allowed.
     if (user.roles?.includes('SUPER_ADMIN')) {
       return;
     }
 
     if (!user.officeIds?.length) {
       throw new ForbiddenException(
-        'You are not authorized to view Transactions.',
+        'You are not authorized to access Transactions.',
       );
     }
 
-    const userOffice = await this.prisma.office.findFirst({
+    const authorizedOffice = await this.prisma.office.findFirst({
       where: {
         id: {
           in: user.officeIds,
         },
+        isAllowedTransactionsPage: true,
       },
       select: {
-        organizationUnit: {
-          select: {
-            type: true,
-            name: true,
-          },
-        },
+        id: true,
       },
     });
 
-    const userOrganizationName = userOffice?.organizationUnit?.name;
-
-    console.log('userOrganizationName:', userOrganizationName);
-
-    const offices = await this.prisma.office.findMany({
-      where: {
-        id: {
-          in: user.officeIds,
-        },
-
-        organizationUnit: {
-          //type: userOrganizationType, //OrganizationType.REGIONAL,
-          name: userOrganizationName,
-        },
-      },
-
-      select: {
-        officeCode: true,
-        officeName: true,
-      },
-    });
-
-    /*
-    |--------------------------------------------------------------------------
-    | OPTIONAL ENV OFFICE CODES
-    |--------------------------------------------------------------------------
-    */
-
-    const configuredCodes = (
-      process.env.TRANSACTIONS_ALLOWED_OFFICE_CODES ?? ''
-    )
-      .split(',')
-      .map((code) => code.trim().toUpperCase())
-      .filter(Boolean);
-
-    const allowedCodes = new Set([
-      ...DEFAULT_ALLOWED_OFFICE_CODES,
-      ...configuredCodes,
-    ]);
-
-    const authorized = offices.some((office) => {
-      const officeCode = office.officeCode.trim().toUpperCase();
-
-      const officeName = office.officeName.trim().toUpperCase();
-
-      /*
-       * ORED / configured offices
-       */
-
-      if (allowedCodes.has(officeCode)) {
-        return true;
-      }
-
-      /*
-       * PENRO / CENRO
-       */
-      if (officeCode.startsWith('PENRO') || officeCode.startsWith('CENRO')) {
-        return true;
-      }
-
-      /*
-       * Assistant Regional Director
-       * office-name fallback.
-       *
-       * Example:
-       *
-       * Office of the Assistant
-       * Regional Director...
-       */
-
-      if (officeName.includes('ASSISTANT REGIONAL DIRECTOR')) {
-        return true;
-      }
-
-      return false;
-    });
-
-    console.log('authorized:', authorized);
-    if (!authorized) {
+    if (!authorizedOffice) {
       throw new ForbiddenException(
-        'Transactions are available only to ORED and Assistant Regional Director offices.',
+        'You are not authorized to access Transactions.',
       );
     }
-  }
-
-  /*
-  |--------------------------------------------------------------------------
-  | REGIONAL RECORDS TRANSACTION
-  |--------------------------------------------------------------------------
-  */
-
-  private isRegionalRecordsTransaction(doc: TransactionDocument) {
-    /*
-    |--------------------------------------------------------------------------
-    | CREATED BY REGIONAL RECORDS
-    |--------------------------------------------------------------------------
-    */
-
-    const createdByRegionalRecords = doc.createdBy.offices.some(
-      (membership) =>
-        membership.office.category === 'RECORDS' &&
-        membership.office.organizationUnit.type === OrganizationType.REGIONAL,
-    );
-
-    if (createdByRegionalRecords) {
-      return true;
-    }
-
-    /*
-    |--------------------------------------------------------------------------
-    | FIRST ROUTE FROM REGIONAL RECORDS
-    |--------------------------------------------------------------------------
-    */
-
-    const firstRoute = doc.routes[0];
-
-    if (!firstRoute) {
-      return false;
-    }
-
-    return (
-      firstRoute.fromOffice.category === 'RECORDS' &&
-      firstRoute.fromOffice.organizationUnit.type === OrganizationType.REGIONAL
-    );
   }
 
   /*
@@ -1400,22 +1379,9 @@ export class TransactionsService {
 
     await this.assertCanViewTransactions(user);
 
-    const userOffice = await this.prisma.office.findFirst({
-      where: {
-        id: {
-          in: user.officeIds,
-        },
-      },
-      select: {
-        organizationUnit: {
-          select: {
-            name: true,
-          },
-        },
-      },
-    });
+    const scope = await this.getTransactionOrganizationScope(user);
 
-    const userOrganizationName = userOffice?.organizationUnit?.name;
+    const currentOrganizationUnitId = scope.organizationUnit.id;
 
     /*
   |--------------------------------------------------------------------------
@@ -1429,20 +1395,13 @@ export class TransactionsService {
     const office = await this.prisma.office.findFirst({
       where: {
         id: officeId,
-
-        organizationUnit: {
-          //type: OrganizationType.REGIONAL,
-          name: userOrganizationName,
-        },
+        organizationUnitId: currentOrganizationUnitId,
       },
 
       select: {
         id: true,
-
         officeCode: true,
-
         officeName: true,
-
         category: true,
 
         organizationUnit: {
@@ -1458,7 +1417,7 @@ export class TransactionsService {
 
     if (!office) {
       throw new ForbiddenException(
-        'The selected office is not available in the Regional Transactions report.',
+        'The selected office is outside your organization unit.',
       );
     }
 
@@ -1601,7 +1560,7 @@ export class TransactionsService {
 
     let documents = candidateDocuments.filter(
       (doc) =>
-        this.isRegionalRecordsTransaction(doc) &&
+        this.isRecordsTransactionInScope(doc, scope.organizationUnitIds) &&
         this.wasHandledByOffice(doc, officeId),
     );
 
@@ -1807,6 +1766,8 @@ export class TransactionsService {
 
     await this.assertCanViewTransactions(user);
 
+    const scope = await this.getTransactionOrganizationScope(user);
+
     /*
   |--------------------------------------------------------------------------
   | DOCUMENT
@@ -1835,9 +1796,18 @@ export class TransactionsService {
   |
   */
 
-    if (!this.isRegionalRecordsTransaction(doc)) {
+    const isValidRecordsTransaction = this.isRecordsTransactionInScope(
+      doc,
+      scope.organizationUnitIds,
+    );
+
+    const isHandledWithinCurrentOrganization = scope.organizationOfficeIds.some(
+      (officeId) => this.wasHandledByOffice(doc, officeId),
+    );
+
+    if (!isValidRecordsTransaction || !isHandledWithinCurrentOrganization) {
       throw new NotFoundException(
-        'Document is not part of the Regional Records transaction scope.',
+        'Document is not part of your organization transaction scope.',
       );
     }
 
@@ -1849,18 +1819,18 @@ export class TransactionsService {
   |--------------------------------------------------------------------------
   */
 
-    const regionalRecordsMembership = doc.createdBy.offices.find(
+    const recordsMembership = doc.createdBy.offices.find(
       (membership) =>
         membership.office.category === 'RECORDS' &&
-        membership.office.organizationUnit.type === OrganizationType.REGIONAL,
+        scope.organizationUnitIds.has(membership.office.organizationUnit.id),
     );
 
     const firstRoute = doc.routes[0];
 
     const initialOffice =
-      regionalRecordsMembership?.office ??
+      recordsMembership?.office ??
       (firstRoute &&
-      firstRoute.fromOffice.organizationUnit.type === OrganizationType.REGIONAL
+      scope.organizationUnitIds.has(firstRoute.fromOffice.organizationUnit.id)
         ? firstRoute.fromOffice
         : null);
 
@@ -1979,11 +1949,11 @@ export class TransactionsService {
        * routing is still visible.
        */
 
-      const involvesRegionalOffice =
-        route.fromOffice.organizationUnit.type === OrganizationType.REGIONAL ||
-        route.toOffice.organizationUnit.type === OrganizationType.REGIONAL;
+      const involvesOrganizationScope =
+        scope.organizationUnitIds.has(route.fromOffice.organizationUnit.id) ||
+        scope.organizationUnitIds.has(route.toOffice.organizationUnit.id);
 
-      if (!involvesRegionalOffice) {
+      if (!involvesOrganizationScope) {
         continue;
       }
 
@@ -2140,7 +2110,7 @@ export class TransactionsService {
        * Regional Office only.
        */
 
-      if (action.office.organizationUnit.type !== OrganizationType.REGIONAL) {
+      if (!scope.organizationUnitIds.has(action.office.organizationUnit.id)) {
         continue;
       }
 

@@ -232,6 +232,8 @@ model Office {
   category    OfficeCategory @default(REGULAR)
   description String?
 
+  isAllowedTransactionsPage Boolean @default(false)
+
   organizationUnitId String
   organizationUnit   OrganizationUnit @relation(fields: [organizationUnitId], references: [id])
 

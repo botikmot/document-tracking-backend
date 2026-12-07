@@ -1,5 +1,11 @@
 import { OfficeCategory } from '@prisma/client';
-import { IsEnum, IsOptional, IsString, IsUUID } from 'class-validator';
+import {
+  IsBoolean,
+  IsEnum,
+  IsOptional,
+  IsString,
+  IsUUID,
+} from 'class-validator';
 
 export class UpdateOfficeDto {
   @IsOptional()
@@ -28,4 +34,8 @@ export class UpdateOfficeDto {
   @IsOptional()
   @IsUUID()
   officeHeadUserId?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  isAllowedTransactionsPage?: boolean;
 }
