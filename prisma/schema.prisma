@@ -260,6 +260,7 @@ model OfficeUser {
 
   designation   String?
   isOfficeAdmin Boolean @default(false)
+  isOfficeHead  Boolean @default(false)
 
   office Office @relation(fields: [officeId], references: [id])
   user   User   @relation(fields: [userId], references: [id])

@@ -17,6 +17,106 @@ import type { AuthenticatedUser } from '../common/types/authenticated-request.ty
 export class OfficesService {
   constructor(private prisma: PrismaService) {}
 
+  private async updateOfficeWithHead(
+    id: string,
+    dto: UpdateOfficeDto,
+    canUpdateOrganization: boolean,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.office.update({
+        where: {
+          id,
+        },
+        data: {
+          officeCode: dto.officeCode?.trim(),
+          officeName: dto.officeName?.trim(),
+          description: dto.description,
+          category: dto.category,
+
+          ...(canUpdateOrganization && dto.organizationUnitId
+            ? {
+                organizationUnitId: dto.organizationUnitId,
+              }
+            : {}),
+        },
+      });
+
+      // Only change the head when the field is supplied.
+      if (dto.officeHeadUserId !== undefined) {
+        // Clear the current head when null is supplied.
+        if (dto.officeHeadUserId === null) {
+          await tx.officeUser.updateMany({
+            where: {
+              officeId: id,
+              isOfficeHead: true,
+            },
+            data: {
+              isOfficeHead: false,
+            },
+          });
+        } else {
+          const headUser = await tx.user.findUnique({
+            where: {
+              id: dto.officeHeadUserId,
+            },
+            select: {
+              id: true,
+            },
+          });
+
+          if (!headUser) {
+            throw new BadRequestException(
+              'Selected office head user not found',
+            );
+          }
+
+          // Ensure only one Office Head per office.
+          await tx.officeUser.updateMany({
+            where: {
+              officeId: id,
+              isOfficeHead: true,
+            },
+            data: {
+              isOfficeHead: false,
+            },
+          });
+
+          // Assign the newly selected Office Head.
+          await tx.officeUser.upsert({
+            where: {
+              officeId_userId: {
+                officeId: id,
+                userId: headUser.id,
+              },
+            },
+            update: {
+              isOfficeHead: true,
+            },
+            create: {
+              officeId: id,
+              userId: headUser.id,
+              isOfficeHead: true,
+            },
+          });
+        }
+      }
+
+      return tx.office.findUnique({
+        where: {
+          id,
+        },
+        include: {
+          organizationUnit: true,
+          users: {
+            include: {
+              user: true,
+            },
+          },
+        },
+      });
+    });
+  }
+
   /*
    |----------------------------------------------------------------------
    | CREATE OFFICE
@@ -84,20 +184,62 @@ export class OfficesService {
      |------------------------------------------------------------------
      */
 
-    return this.prisma.office.create({
-      data: {
-        officeCode: dto.officeCode.trim(),
-        officeName: dto.officeName.trim(),
-        description: dto.description,
+    return this.prisma.$transaction(async (tx) => {
+      const createdOffice = await tx.office.create({
+        data: {
+          officeCode: dto.officeCode.trim(),
+          officeName: dto.officeName.trim(),
+          description: dto.description,
+          organizationUnitId: dto.organizationUnitId,
+          category: dto.category,
+        },
+      });
 
-        organizationUnitId: dto.organizationUnitId,
+      if (dto.officeHeadUserId) {
+        const headUser = await tx.user.findUnique({
+          where: {
+            id: dto.officeHeadUserId,
+          },
+          select: {
+            id: true,
+          },
+        });
 
-        category: dto.category,
-      },
+        if (!headUser) {
+          throw new BadRequestException('Selected office head user not found');
+        }
 
-      include: {
-        organizationUnit: true,
-      },
+        await tx.officeUser.upsert({
+          where: {
+            officeId_userId: {
+              officeId: createdOffice.id,
+              userId: headUser.id,
+            },
+          },
+          update: {
+            isOfficeHead: true,
+          },
+          create: {
+            officeId: createdOffice.id,
+            userId: headUser.id,
+            isOfficeHead: true,
+          },
+        });
+      }
+
+      return tx.office.findUnique({
+        where: {
+          id: createdOffice.id,
+        },
+        include: {
+          organizationUnit: true,
+          users: {
+            include: {
+              user: true,
+            },
+          },
+        },
+      });
     });
   }
 
@@ -208,27 +350,7 @@ export class OfficesService {
      */
 
     if (currentUser.roles.includes('SUPER_ADMIN')) {
-      return this.prisma.office.update({
-        where: {
-          id,
-        },
-
-        data: {
-          officeCode: dto.officeCode?.trim(),
-
-          officeName: dto.officeName?.trim(),
-
-          description: dto.description,
-
-          organizationUnitId: dto.organizationUnitId,
-
-          category: dto.category,
-        },
-
-        include: {
-          organizationUnit: true,
-        },
-      });
+      return this.updateOfficeWithHead(id, dto, true);
     }
 
     /*
@@ -247,25 +369,7 @@ export class OfficesService {
         throw new ForbiddenException('You are not an admin of this office');
       }
 
-      return this.prisma.office.update({
-        where: {
-          id,
-        },
-
-        data: {
-          officeCode: dto.officeCode?.trim(),
-
-          officeName: dto.officeName?.trim(),
-
-          description: dto.description,
-
-          category: dto.category,
-        },
-
-        include: {
-          organizationUnit: true,
-        },
-      });
+      return this.updateOfficeWithHead(id, dto, false);
     }
 
     throw new ForbiddenException('Unauthorized');
@@ -550,8 +654,23 @@ export class OfficesService {
         organizationUnit: true,
 
         users: {
-          include: {
-            user: true,
+          select: {
+            id: true,
+            officeId: true,
+            userId: true,
+            designation: true,
+            isOfficeAdmin: true,
+            isOfficeHead: true,
+
+            user: {
+              select: {
+                id: true,
+                employeeId: true,
+                firstName: true,
+                lastName: true,
+                email: true,
+              },
+            },
           },
         },
       },
@@ -578,8 +697,24 @@ export class OfficesService {
         organizationUnit: true,
 
         users: {
-          include: {
-            user: true,
+          select: {
+            id: true,
+            officeId: true,
+            userId: true,
+            designation: true,
+            isOfficeAdmin: true,
+            isOfficeHead: true,
+
+            user: {
+              select: {
+                id: true,
+                employeeId: true,
+                firstName: true,
+                lastName: true,
+                email: true,
+                status: true,
+              },
+            },
           },
         },
       },

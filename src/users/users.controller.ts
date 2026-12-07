@@ -36,6 +36,12 @@ export class UsersController {
     return this.usersService.findAll();
   }
 
+  @Get('options')
+  @Roles('SUPER_ADMIN', 'OFFICE_ADMIN')
+  findOptions() {
+    return this.usersService.findOptions();
+  }
+
   @Get('profile/me')
   getProfile(@Req() req: AuthenticatedRequest) {
     return this.usersService.getProfile(req.user.userId);

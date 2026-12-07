@@ -491,4 +491,29 @@ export class UsersService {
       message: 'Password updated successfully',
     };
   }
+
+  async findOptions() {
+    return this.prisma.user.findMany({
+      where: {
+        status: 'ACTIVE',
+      },
+
+      select: {
+        id: true,
+        employeeId: true,
+        firstName: true,
+        lastName: true,
+        email: true,
+      },
+
+      orderBy: [
+        {
+          firstName: 'asc',
+        },
+        {
+          lastName: 'asc',
+        },
+      ],
+    });
+  }
 }

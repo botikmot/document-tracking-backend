@@ -1,5 +1,5 @@
 import { OfficeCategory } from '@prisma/client';
-import { IsEnum, IsOptional, IsString } from 'class-validator';
+import { IsEnum, IsOptional, IsString, IsUUID } from 'class-validator';
 
 export class UpdateOfficeDto {
   @IsOptional()
@@ -18,9 +18,14 @@ export class UpdateOfficeDto {
   @IsString()
   parentOfficeId?: string;
 
+  @IsOptional()
   @IsString()
   organizationUnitId!: string;
 
   @IsEnum(OfficeCategory)
   category!: OfficeCategory;
+
+  @IsOptional()
+  @IsUUID()
+  officeHeadUserId?: string | null;
 }

@@ -733,30 +733,42 @@ export class DocumentsService {
   |
   */
 
+    /*
+  |--------------------------------------------------------------------------
+  | UPDATE PERMISSION
+  |--------------------------------------------------------------------------
+  |
+  | Allowed:
+  | 1. Original document creator
+  | 2. Head of the document's current office
+  |
+  */
+
     const isCreator = document.createdById === currentUser.userId;
 
-    const isDocumentInOrd = document.currentOffice?.officeCode === 'ORD';
-
-    const ordOffice = await this.prisma.office.findFirst({
+    // Check if the current user is the head of the
+    // office currently holding the document.
+    const officeAssignment = await this.prisma.officeUser.findUnique({
       where: {
-        id: {
-          in: currentUser.officeIds,
+        officeId_userId: {
+          officeId: document.currentOfficeId,
+          userId: currentUser.userId,
         },
-
-        officeCode: 'ORD',
       },
 
       select: {
-        id: true,
+        isOfficeHead: true,
       },
     });
 
-    const isOrdUser = Boolean(ordOffice);
+    const isOfficeHead = officeAssignment?.isOfficeHead === true;
 
-    const canUpdate = isCreator || (isOrdUser && isDocumentInOrd);
+    const canUpdate = isCreator || isOfficeHead;
 
     if (!canUpdate) {
-      throw new ForbiddenException('You cannot update this document');
+      throw new ForbiddenException(
+        'You are not authorized to update this document. Only the document creator or current office head can update it.',
+      );
     }
 
     /*

@@ -1,5 +1,5 @@
 import { OfficeCategory } from '@prisma/client';
-import { IsEnum, IsOptional, IsString } from 'class-validator';
+import { IsEnum, IsOptional, IsString, IsUUID } from 'class-validator';
 
 export class CreateOfficeDto {
   @IsString()
@@ -17,4 +17,8 @@ export class CreateOfficeDto {
 
   @IsEnum(OfficeCategory)
   category!: OfficeCategory;
+
+  @IsOptional()
+  @IsUUID()
+  officeHeadUserId?: string | null;
 }

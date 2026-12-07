@@ -71,6 +71,7 @@ export class AuthService {
     const offices = user.offices.map((userOffice) => ({
       officeId: userOffice.office.id,
       officeName: userOffice.office.officeName,
+      isOfficeHead: userOffice.isOfficeHead,
     }));
 
     const isPasswordValid = await bcrypt.compare(
@@ -142,7 +143,15 @@ export class AuthService {
       profileImageId: user.profileImageId,
       status: user.status,
       roles: user.roles.map((r) => r.role.name),
-      officeUsers: user.offices,
+      officeUsers: user.offices.map((item) => ({
+        id: item.id,
+        officeId: item.officeId,
+        userId: item.userId,
+        designation: item.designation,
+        isOfficeAdmin: item.isOfficeAdmin,
+        isOfficeHead: item.isOfficeHead,
+        office: item.office,
+      })),
     };
   }
 }
